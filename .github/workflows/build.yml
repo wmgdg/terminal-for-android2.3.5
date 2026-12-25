@@ -1,0 +1,92 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      # リポジトリ直下に source.zip があれば展開してからビルドする
+      - name: Unpack source.zip
+        run: |
+          if [ -f source.zip ]; then
+            unzip -o -q source.zip
+          fi
+
+      - name: Cache legacy SDK/NDK
+        id: toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/toolchain
+          key: toolchain-ndkr10e-api10-bt25.0.3-v1
+
+      # sdkmanager は Java 17 が必要なので JDK 8 を入れる前に実行する
+      - name: Install SDK (android-10, build-tools 25.0.3)
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          mkdir -p "$HOME/toolchain/sdk"
+          yes | "$SDKMANAGER" --sdk_root="$HOME/toolchain/sdk" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$HOME/toolchain/sdk" "platforms;android-10" "build-tools;25.0.3"
+
+      - name: Install NDK r10e
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          curl -fL --retry 3 -o /tmp/ndk.zip \
+            https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip
+          mkdir -p "$HOME/toolchain"
+          # 使わないアーキテクチャ等は展開しない(キャッシュ節約)
+          unzip -q /tmp/ndk.zip -d "$HOME/toolchain" -x \
+            'android-ndk-r10e/toolchains/aarch64*' \
+            'android-ndk-r10e/toolchains/mips*' \
+            'android-ndk-r10e/toolchains/x86*' \
+            'android-ndk-r10e/toolchains/llvm*' \
+            'android-ndk-r10e/platforms/android-2*' \
+            'android-ndk-r10e/samples/*' \
+            'android-ndk-r10e/tests/*' \
+            'android-ndk-r10e/docs/*'
+          rm /tmp/ndk.zip
+
+      # 署名鍵をキャッシュして、上書きインストールできるようにする
+      - name: Cache debug keystore
+        uses: actions/cache@v5
+        with:
+          path: ~/keystore
+          key: termlite-debug-keystore-v1
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '8'
+
+      - name: Build
+        run: |
+          export ANDROID_SDK="$HOME/toolchain/sdk"
+          export ANDROID_NDK="$HOME/toolchain/android-ndk-r10e"
+          export KEYSTORE="$HOME/keystore/debug.keystore"
+          bash build.sh
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: termlite-apk
+          path: dist/termlite.apk
+          if-no-files-found: error
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" dist/termlite.apk --target "$GITHUB_SHA" \
+              --title "TermLite $TAG" --notes "SH-02D (Android 2.3.5) 向けビルド" \
+            || gh release upload "$TAG" dist/termlite.apk --clobber
