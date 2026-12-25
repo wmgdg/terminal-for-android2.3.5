@@ -27,7 +27,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/toolchain
-          key: toolchain-ndkr10e-api10-bt25.0.3-v1
+          key: toolchain-ndkr10e-api10-bt25.0.3-v2
 
       # sdkmanager は Java 17 が必要なので JDK 8 を入れる前に実行する
       - name: Install SDK (android-10, build-tools 25.0.3)
@@ -50,12 +50,34 @@ jobs:
             'android-ndk-r10e/toolchains/aarch64*' \
             'android-ndk-r10e/toolchains/mips*' \
             'android-ndk-r10e/toolchains/x86*' \
-            'android-ndk-r10e/toolchains/llvm*' \
             'android-ndk-r10e/platforms/android-2*' \
             'android-ndk-r10e/samples/*' \
             'android-ndk-r10e/tests/*' \
             'android-ndk-r10e/docs/*'
           rm /tmp/ndk.zip
+
+      - name: Cache BusyBox
+        id: busybox
+        uses: actions/cache@v5
+        with:
+          path: ~/busybox-out
+          key: busybox-${{ hashFiles('build_busybox.sh') }}
+
+      - name: Build BusyBox (static, armeabi-v7a)
+        if: steps.busybox.outputs.cache-hit != 'true'
+        run: |
+          export ANDROID_NDK="$HOME/toolchain/android-ndk-r10e"
+          export BUSYBOX_OUT="$HOME/busybox-out/libbusybox.so"
+          export BB_WORK="$RUNNER_TEMP/bbwork"
+          bash build_busybox.sh
+
+      - name: Upload BusyBox log on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: busybox-log
+          path: ${{ runner.temp }}/bbwork/build.log
+          if-no-files-found: ignore
 
       # 署名鍵をキャッシュして、上書きインストールできるようにする
       - name: Cache debug keystore
@@ -74,6 +96,7 @@ jobs:
           export ANDROID_SDK="$HOME/toolchain/sdk"
           export ANDROID_NDK="$HOME/toolchain/android-ndk-r10e"
           export KEYSTORE="$HOME/keystore/debug.keystore"
+          export BUSYBOX_OUT="$HOME/busybox-out/libbusybox.so"
           bash build.sh
 
       - uses: actions/upload-artifact@v6
